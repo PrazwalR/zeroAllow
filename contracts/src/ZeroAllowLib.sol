@@ -26,6 +26,7 @@ library ZeroAllowLib {
     uint256 internal constant UNPARSEABLE = 2;
     uint256 internal constant OUTSIDE_BATCH = 3;
     uint256 internal constant UNSEALED = 4;
+    uint256 internal constant DELEGATE_CALL = 5;
 
     bytes4 internal constant CHECK_FRAMES = 0x1135b925;
     bytes4 internal constant EXECUTE = 0xe9ae5c53;
@@ -34,6 +35,7 @@ library ZeroAllowLib {
     bytes4 internal constant EXECUTE_CALLS = 0x34fcd5be;
     bytes4 internal constant EXECUTE_ARRAYS = 0x47e1da2a;
     bytes4 internal constant EXECUTE_ARRAYS_NOVALUE = 0x18dfb3c7;
+    bytes4 internal constant MULTI_SEND = 0x8d80ff0a;
     uint256 internal constant FIRST_BYTES = 0x400400000a004010000000400208080000000000020000402020c0000020200;
 
     struct Key {
@@ -336,6 +338,40 @@ library ZeroAllowLib {
         if (s == EXECUTE_ARRAYS_NOVALUE) return _arrays(d, false);
         if (s == EXECUTE_SINGLE) return _single(d);
         return (SELF_CALL, vb);
+    }
+
+    function callBlob(address target, uint256 value, bytes memory d) internal pure returns (bytes memory vb) {
+        vb = new bytes(32 + STRIDE);
+        _put(vb, 0, uint160(target), 0, value, d, 0, d.length);
+        _setCount(vb, 1);
+    }
+
+    function multiSendBlob(bytes memory d, address self) internal pure returns (uint256 code, bytes memory vb) {
+        uint256 len = d.length;
+        if (len < 0x44 || bytes4(bytes32(_at(d, 0))) != MULTI_SEND || _at(d, 4) != 0x20) return (UNPARSEABLE, vb);
+        uint256 end = _at(d, 0x24);
+        if (end > len - 0x44) return (UNPARSEABLE, vb);
+        end += 0x44;
+        uint256 n;
+        for (uint256 j = 0x44; j < end; ++n) {
+            if (end - j < 0x55) return (UNPARSEABLE, vb);
+            uint256 dl = _at(d, j + 0x35);
+            if (dl > end - j - 0x55) return (UNPARSEABLE, vb);
+            j += 0x55 + dl;
+        }
+        vb = new bytes(32 + n * STRIDE);
+        uint256 at = 0x44;
+        for (uint256 k; k < n; ++k) {
+            uint256 w = _at(d, at);
+            if (w >> 248 != 0) return (DELEGATE_CALL, vb);
+            uint256 to = uint160(w >> 88);
+            if (to == 0) to = uint160(self);
+            uint256 dl = _at(d, at + 0x35);
+            _put(vb, k, to, 0, _at(d, at + 0x15), d, at + 0x55, dl);
+            at += 0x55 + dl;
+        }
+        _setCount(vb, n);
+        return (OK, vb);
     }
 
     function _erc7579(bytes memory d) private pure returns (uint256 code, bytes memory vb) {

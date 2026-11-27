@@ -11,6 +11,9 @@ import {
   http,
   maxUint256,
   numberToHex,
+  concatHex,
+  pad,
+  zeroAddress,
   parseAbi,
   parseAbiParameters,
   parseEther,
@@ -44,7 +47,12 @@ import {
   callsOracle,
   tighten,
   sendAtomic,
+  SAFE,
+  safeAbi,
+  safeCheck,
+  safeTx,
   type Call,
+  type SafeTx,
 } from '../src/index.js'
 
 const out = new URL('../../../contracts/out/', import.meta.url)
@@ -166,6 +174,17 @@ describe.skipIf(!hasAnvil)('m3 on anvil (prague, 7702, eth_simulateV1)', () => {
     a.hook = await deploy('ZeroAllowHook.sol', 'ZeroAllowHook', [a.seal, PERMIT2])
     a.kernel = await deploy('Mocks.sol', 'MockKernelLike', [deployer.address, deployer.address, a.hook, false])
     await write(dw, a.usdc, encodeFunctionData({ abi: mint, functionName: 'mint', args: [a.kernel, parseEther('1000')] }))
+    const safeCode = JSON.parse(readFileSync(new URL('../../../vectors/safe.json', import.meta.url), 'utf8')).v141
+    const v = SAFE['1.4.1']
+    for (const [at, code] of [[v.singleton, safeCode.safe], [v.proxyFactory, safeCode.proxyFactory], [v.multiSendCallOnly, safeCode.multiSendCallOnly]]) {
+      await pub.request({ method: 'anvil_setCode', params: [at, code] } as never)
+    }
+    a.safeGuard = await deploy('ZeroAllowSafeGuard.sol', 'ZeroAllowSafeGuard', [a.seal, PERMIT2])
+    const init = encodeFunctionData({ abi: safeAbi, functionName: 'setup', args: [[deployer.address], 1n, zeroAddress, '0x', zeroAddress, zeroAddress, 0n, zeroAddress] })
+    const { result } = await pub.simulateContract({ account: deployer.address, address: v.proxyFactory, abi: safeAbi, functionName: 'createProxyWithNonce', args: [v.singleton, init, 1n] })
+    await write(dw, v.proxyFactory, encodeFunctionData({ abi: safeAbi, functionName: 'createProxyWithNonce', args: [v.singleton, init, 1n] }))
+    a.safe = getAddress(result)
+    await write(dw, a.usdc, encodeFunctionData({ abi: mint, functionName: 'mint', args: [a.safe, parseEther('1000')] }))
   }, 60_000)
 
   afterAll(() => anvil?.kill())
@@ -449,5 +468,22 @@ describe.skipIf(!hasAnvil)('m3 on anvil (prague, 7702, eth_simulateV1)', () => {
     const { calls } = compileCalls({ sender: a.kernel, seal: a.seal, calls: dapp })
     await write(dw, a.kernel, userOp(calls))
     expect(await pub.readContract({ address: a.usdc, abi: erc20Abi, functionName: 'allowance', args: [a.kernel, a.router] })).toBe(0n)
+  }, 60_000)
+
+  test('real Safe 1.4.1 with ZeroAllowSafeGuard: the dApp batch reverts, the compiled batch passes', async () => {
+    const sig = concatHex([pad(deployer.address), pad('0x00'), '0x01'])
+    const exec = (tx: SafeTx) => encodeFunctionData({ abi: safeAbi, functionName: 'execTransaction', args: [tx.to, tx.value, tx.data, tx.operation, 0n, 0n, 0n, zeroAddress, zeroAddress, sig] })
+    await write(dw, a.safe, exec(safeTx([{ to: a.safe, data: encodeFunctionData({ abi: safeAbi, functionName: 'setGuard', args: [a.safeGuard] }) }])))
+    const routerAbi = parseAbi(['function swapExactIn(address,address,uint256,uint256,address) returns (uint256)'])
+    const dapp: Call[] = [
+      { to: a.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [a.router, maxUint256] }) },
+      { to: a.router, data: encodeFunctionData({ abi: routerAbi, functionName: 'swapExactIn', args: [a.usdc, a.weth, parseEther('10'), 0n, a.safe] }) },
+    ]
+    expect(safeCheck(safeTx(dapp), a.safe)).toMatchObject({ refused: null, keys: [{ kind: KIND.APPROVE, token: a.usdc, spender: a.router, id: maxUint256 }] })
+    await expect(pub.call({ account: deployer.address, to: a.safe, data: exec(safeTx(dapp)) })).rejects.toThrow('0x74395116')
+    const { calls } = compileCalls({ sender: a.safe, seal: a.seal, permit2: PERMIT2, calls: dapp })
+    await write(dw, a.safe, exec(safeTx(calls)))
+    expect(await pub.readContract({ address: a.usdc, abi: erc20Abi, functionName: 'allowance', args: [a.safe, a.router] })).toBe(0n)
+    expect(await pub.readContract({ address: a.usdc, abi: erc20Abi, functionName: 'balanceOf', args: [a.safe] })).toBe(parseEther('990'))
   }, 60_000)
 })

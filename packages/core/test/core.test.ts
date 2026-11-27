@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeDeployData, encodeFunctionData, getContractAddress, maxUint256, parseAbiParameters, type Abi, type Address, type Client, type Hex } from 'viem'
 import { describe, expect, test } from 'vitest'
-import { ATOMIC, CANONICAL, CMD, CODE, CONTRACT_BALANCE, CREATE2_DEPLOYER, KIND, MODE, MSG_SENDER, PERMIT2, V4, VERIFY_LIMITS, decodeUr, encodeUr, executeAbi, executionsParams, permit2Abi, routeDirect, tighten, v3Hops, v3Path, classify, compile, compileCalls, delegationAbi, erc20Abi, guard, nftAbi, sealAbi, specExample, sweep } from '../src/index.js'
+import { ATOMIC, CANONICAL, CMD, CODE, CONTRACT_BALANCE, CREATE2_DEPLOYER, KIND, MODE, MSG_SENDER, PERMIT2, V4, VERIFY_LIMITS, decodeUr, encodeUr, executeAbi, executionsParams, permit2Abi, routeDirect, tighten, SAFE, decodeMultiSend, encodeMultiSend, safeAbi, safeCheck, safeTx, v3Hops, v3Path, classify, compile, compileCalls, delegationAbi, erc20Abi, guard, nftAbi, sealAbi, specExample, sweep } from '../src/index.js'
 import { buildVectors } from '../scripts/vectors.js'
 import { P2, R, S, SEAL, T, approve, cases, delegations, swap } from './cases.js'
 
@@ -377,6 +377,40 @@ describe.skipIf(!existsSync(out))('canonical deployment', () => {
     expect(at('ZeroAllowSwapper.sol', 'ZeroAllowSwapper', [])).toBe(CANONICAL.swapper)
     expect(at('ZeroAllowPolicy.sol', 'ZeroAllowPolicy', [CANONICAL.frameOps, CANONICAL.seal, PERMIT2])).toBe(CANONICAL.policy)
     expect(at('ZeroAllowHook.sol', 'ZeroAllowHook', [CANONICAL.seal, PERMIT2])).toBe(CANONICAL.hook)
+    expect(at('ZeroAllowSafeGuard.sol', 'ZeroAllowSafeGuard', [CANONICAL.seal, PERMIT2])).toBe(CANONICAL.safeGuard)
+  })
+})
+
+describe('safe', () => {
+  const MS = SAFE['1.4.1'].multiSendCallOnly
+  const bracket = [
+    { to: T, data: approve(R, 100n) },
+    { to: R, data: swap(100n) },
+    { to: T, data: approve(R, 0n) },
+  ]
+
+  test('one call goes direct, several go through MultiSendCallOnly and decode back', () => {
+    expect(safeTx([bracket[1]])).toEqual({ to: R, value: 0n, data: bracket[1].data, operation: 0 })
+    const tx = safeTx(bracket)
+    expect(tx).toMatchObject({ to: MS, value: 0n, operation: 1 })
+    expect(decodeMultiSend(tx.data, S)).toEqual({ calls: bracket.map((c) => ({ ...c, value: 0n })), delegate: false })
+  })
+
+  test('safeCheck mirrors the guard: keys for grants, refusals for what it cannot see', () => {
+    expect(safeCheck(safeTx(bracket), S).keys).toEqual([
+      { kind: KIND.APPROVE, token: T, spender: R, id: 100n },
+      { kind: KIND.APPROVE, token: T, spender: R, id: 0n },
+    ])
+    expect(safeCheck({ ...safeTx(bracket), to: R }, S).refused).toBe('delegatecall')
+    const packed = decodeFunctionData({ abi: safeAbi, data: encodeMultiSend(bracket) }).args[0] as Hex
+    const inner = `0x01${packed.slice(4)}` as Hex
+    expect(safeCheck({ to: MS, value: 0n, operation: 1, data: encodeFunctionData({ abi: safeAbi, functionName: 'multiSend', args: [inner] }) }, S).refused).toBe('delegatecall')
+    const trailing = encodeFunctionData({ abi: safeAbi, functionName: 'multiSend', args: [`${packed}00`] })
+    expect(safeCheck({ to: MS, value: 0n, operation: 1, data: trailing }, S).refused).toBe('unparseable')
+    const moduleCall = encodeFunctionData({ abi: safeAbi, functionName: 'execTransactionFromModule', args: [T, 0n, approve(R, maxUint256), 0] })
+    expect(safeCheck(safeTx([bracket[0], { to: '0x0000000000000000000000000000000000000000', data: moduleCall }]), S).refused).toBe('self-call')
+    expect(safeCheck(safeTx([{ to: T, data: approve(R, maxUint256).slice(0, 40) as Hex }, bracket[1]]), S).refused).toBe('unparseable')
+    expect(safeCheck(safeTx([{ to: CANONICAL.safeGuard, data: '0x93271368' }, ...bracket]), S).refused).toBe('guard-call')
   })
 })
 

@@ -73,6 +73,18 @@ export async function deploy(label: string, file: string, args: unknown[] = [], 
   return at
 }
 
+export async function deployRaw(label: string, runtime: Hex): Promise<Address> {
+  const n = (runtime.length - 2) / 2
+  const init = concatHex([`0x61${n.toString(16).padStart(4, '0')}80600a3d393df3`, runtime])
+  const at = getContractAddress({ opcode: 'CREATE2', from: CREATE2_DEPLOYER, salt: SALT, bytecode: init })
+  if (await pub.getCode({ address: at })) return at
+  const hash = await wallet(keys.deployer).sendTransaction({ to: CREATE2_DEPLOYER, data: concatHex([SALT, init]) })
+  const r = await pub.waitForTransactionReceipt({ timeout: 600_000, hash })
+  if (r.status !== 'success' || (await pub.getCode({ address: at })) !== runtime) throw new Error(`deploy ${label} failed`)
+  console.log(`  deployed ${label.padEnd(14)} ${at}`)
+  return at
+}
+
 export async function fund(to: Address, eth = '0.005') {
   const bal = await pub.getBalance({ address: to })
   if (bal >= parseEther(eth) / 2n) return

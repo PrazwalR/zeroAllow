@@ -8,6 +8,7 @@ export const CANONICAL = {
   swapper: '0x1E7158a100aDA7ad231859553aEd61Cea01fe5e7',
   policy: '0xf94792bfd02A490d705b9169D197AD144737D5D5',
   hook: '0x91c85028A449D2601F83dDA82491f519b7318e12',
+  safeGuard: '0xFd3477d5Ccc58C002eE072cd87E2EC595Bc7769c',
 } as const
 
 export const MODE = { DEFAULT: 0, VERIFY: 1, SENDER: 2 } as const
