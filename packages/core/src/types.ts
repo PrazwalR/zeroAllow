@@ -9,6 +9,7 @@ export type FrameSpec = {
   value: bigint
   data: Hex
   label: string
+  limits?: { execution: bigint; state: bigint }
 }
 
 export type Classified = {

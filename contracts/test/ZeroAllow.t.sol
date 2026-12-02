@@ -131,6 +131,61 @@ contract ZeroAllowTest is Test {
         }
     }
 
+    function _clone(address impl, address who, bytes32 salt) internal returns (address a, bytes memory init) {
+        bytes memory code = abi.encodePacked(hex"363d3d373d3d3d363d73", impl, hex"5af43d82803e903d91602b57fd5bf3", who);
+        init = abi.encodePacked(hex"61", uint16(code.length), hex"80600a3d393df3", code);
+        a = vm.computeCreate2Address(salt, keccak256(init), CREATE2_FACTORY);
+    }
+
+    function test_counterfactual_clone_deploys_in_the_first_frame_and_validates_for_its_owner_only() public {
+        ZeroAllowAccount impl = new ZeroAllowAccount(address(0), address(ops), address(seal), address(0));
+        (address a, bytes memory init) = _clone(address(impl), owner, bytes32(0));
+        assertEq(a.code.length, 0);
+        F[] memory fs = _bracket(a, address(usdc), 100e18);
+        F[] memory withDeploy = new F[](fs.length + 1);
+        withDeploy[0] = F(DEFAULT, 0, CREATE2_FACTORY, 0, bytes.concat(bytes32(0), init));
+        for (uint256 i; i < fs.length; ++i) withDeploy[i + 1] = fs[i];
+
+        (bool ok,) = CREATE2_FACTORY.call(withDeploy[0].data);
+        assertTrue(ok);
+        assertEq(a.code.length, 65);
+        assertEq(ZeroAllowAccount(payable(a)).owner(), owner);
+        assertEq(impl.owner(), address(0));
+
+        store.load(a, withDeploy);
+        store.setCur(1);
+        vm.expectEmit(a);
+        emit Approved(3);
+        vm.prank(ENTRY_POINT);
+        ZeroAllowAccount(payable(a)).validate(0);
+
+        withDeploy[2].flags = 0;
+        store.load(a, withDeploy);
+        store.setCur(1);
+        vm.prank(ENTRY_POINT);
+        vm.expectRevert(abi.encodeWithSelector(ZeroAllowAccount.Rejected.selector, ZeroAllowLib.OUTSIDE_BATCH, 2));
+        ZeroAllowAccount(payable(a)).validate(0);
+
+        withDeploy[2].flags = 4;
+        store.load(a, withDeploy);
+        store.setCur(1);
+        store.setSig(attacker, 1, bytes32(0), 1);
+        vm.prank(ENTRY_POINT);
+        vm.expectRevert(ZeroAllowAccount.BadSignature.selector);
+        ZeroAllowAccount(payable(a)).validate(0);
+
+        store.setSig(owner, 1, bytes32(0), 1);
+        store.load(address(impl), _bracket(address(impl), address(usdc), 100e18));
+        vm.prank(ENTRY_POINT);
+        vm.expectRevert(ZeroAllowAccount.BadSignature.selector);
+        impl.validate(0);
+
+        usdc.mint(a, 1_000e18);
+        this.runBatch(a, fs);
+        assertEq(usdc.allowance(a, address(router)), 0);
+        assertEq(usdc.balanceOf(a), 900e18);
+    }
+
     function test_guard_accepts_bracket() public {
         store.load(address(acct), _bracket(address(acct), address(usdc), 100e18));
         vm.expectEmit(address(acct));

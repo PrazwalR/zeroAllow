@@ -18,6 +18,7 @@ contract ZeroAllowHook {
     error Unparseable();
     error SelfCall();
     error DelegateCall();
+    error NestedUserOp();
 
     constructor(address seal_, address permit2_) {
         seal = seal_;
@@ -55,6 +56,7 @@ contract ZeroAllowHook {
     function _pre(bytes calldata msgData) internal view returns (bytes memory) {
         if (msgData.length < 4) return "";
         bytes4 s = bytes4(msgData[:4]);
+        if (s == 0x8dd7712f) revert NestedUserOp();
         bool erc7579 = s == ZeroAllowLib.EXECUTE || s == ZeroAllowLib.EXECUTE_FROM_EXECUTOR;
         if (!erc7579 && !ZeroAllowLib.isExecute(s)) return "";
         if (erc7579 && msgData.length >= 5) {

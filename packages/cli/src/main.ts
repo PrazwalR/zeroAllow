@@ -7,6 +7,7 @@ import {
   CANONICAL,
   CODE,
   PERMIT2,
+  accountClone,
   broadcast,
   compile,
   compileCalls,
@@ -37,6 +38,7 @@ commands
   send      compile, sign with ZEROALLOW_KEY, simulate and broadcast a frame transaction (--dry-run stops after simulate)
   scan      list standing approvals, operators and delegations for --owner with exposure and age
   revoke    scan --owner and compile one batch that closes everything found (--send to broadcast in frame mode)
+  address   print the zeroallow account address for --owner (fund it, then send with --deploy)
 
 options
   --sender <addr>       account sending the transaction
@@ -56,7 +58,9 @@ options
   --rpc <url>           RPC (default ZEROALLOW_RPC)
   --json                machine-readable output
   --send                revoke: sign with ZEROALLOW_KEY and broadcast
-  --dry-run             send/revoke: simulate only`
+  --dry-run             send/revoke: simulate only
+  --deploy              create the zeroallow account in the first frame (owner = --owner or the ZEROALLOW_KEY address)
+  --salt <hex32>        account salt for address and --deploy (default 0)`
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -79,6 +83,8 @@ const { positionals, values } = parseArgs({
     json: { type: 'boolean' },
     send: { type: 'boolean' },
     'dry-run': { type: 'boolean' },
+    deploy: { type: 'boolean' },
+    salt: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -121,8 +127,23 @@ const payload5792 = (from: Address, calls: Call[], chainId: number) => ({
   params: [{ version: '2.0.0', chainId: `0x${chainId.toString(16)}`, from, atomicRequired: true, calls: calls.map((c) => ({ to: c.to, data: c.data, value: `0x${(c.value ?? 0n).toString(16)}` })) }],
 })
 
+const clone = () => {
+  const key = process.env.ZEROALLOW_KEY as Hex | undefined
+  const owner = values.owner ? getAddress(values.owner) : key ? privateKeyToAccount(key).address : undefined
+  if (!owner) throw new Error('--owner or ZEROALLOW_KEY is required')
+  return accountClone(owner, { salt: values.salt as Hex | undefined })
+}
+
 async function build() {
+  let deploy: FrameSpec | undefined
+  if (values.deploy) {
+    const c = clone()
+    if (getAddress(need('sender')) !== c.address) throw new Error(`--sender must be the account address ${c.address} for --deploy`)
+    if (account !== 'zeroallow') throw new Error('--deploy needs --account zeroallow')
+    deploy = client && (await client.getCode({ address: c.address })) ? undefined : c.deploy
+  }
   const input: CompileInput = {
+    deploy,
     sender: getAddress(need('sender')),
     seal,
     calls: (readJson(need('calls')) as Call[]).map((c) => ({ to: getAddress(c.to), data: c.data as Hex, value: c.value ? BigInt(c.value) : 0n })),
@@ -197,6 +218,9 @@ if (cmd === 'compile') {
       for (const n of [...prepared.notes, ...out.notes]) console.log(`note: ${n}`)
     }
   }
+} else if (cmd === 'address') {
+  const c = clone()
+  console.log(values.json ? json({ address: c.address, initCode: c.initCode, deploy: c.deploy }) : c.address)
 } else if (cmd === 'check') {
   const frames = (readJson(need('frames')) as FrameSpec[]).map((f) => ({ ...f, value: BigInt(f.value) }))
   const sender = getAddress(need('sender'))

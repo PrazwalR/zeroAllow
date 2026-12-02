@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeDeployData, encodeFunctionData, getContractAddress, maxUint256, parseAbiParameters, type Abi, type Address, type Client, type Hex } from 'viem'
 import { describe, expect, test } from 'vitest'
-import { ATOMIC, CANONICAL, CMD, CODE, CONTRACT_BALANCE, CREATE2_DEPLOYER, KIND, MODE, MSG_SENDER, PERMIT2, V4, VERIFY_LIMITS, decodeUr, encodeUr, executeAbi, executionsParams, permit2Abi, routeDirect, tighten, SAFE, decodeMultiSend, encodeMultiSend, safeAbi, safeCheck, safeTx, v3Hops, v3Path, classify, compile, compileCalls, delegationAbi, erc20Abi, guard, nftAbi, sealAbi, specExample, sweep } from '../src/index.js'
+import { ATOMIC, CANONICAL, CMD, CODE, CONTRACT_BALANCE, CREATE2_DEPLOYER, KIND, MODE, MSG_SENDER, PERMIT2, V4, VERIFY_LIMITS, decodeUr, encodeUr, executeAbi, executionsParams, permit2Abi, routeDirect, tighten, accountClone, fitLimits, DEPLOY_LIMITS, MAX_VERIFY_STATE_GAS, SAFE, decodeMultiSend, encodeMultiSend, safeAbi, safeCheck, safeTx, v3Hops, v3Path, classify, compile, compileCalls, delegationAbi, erc20Abi, guard, nftAbi, sealAbi, specExample, sweep } from '../src/index.js'
 import { buildVectors } from '../scripts/vectors.js'
 import { P2, R, S, SEAL, T, approve, cases, delegations, swap } from './cases.js'
 
@@ -378,6 +378,31 @@ describe.skipIf(!existsSync(out))('canonical deployment', () => {
     expect(at('ZeroAllowPolicy.sol', 'ZeroAllowPolicy', [CANONICAL.frameOps, CANONICAL.seal, PERMIT2])).toBe(CANONICAL.policy)
     expect(at('ZeroAllowHook.sol', 'ZeroAllowHook', [CANONICAL.seal, PERMIT2])).toBe(CANONICAL.hook)
     expect(at('ZeroAllowSafeGuard.sol', 'ZeroAllowSafeGuard', [CANONICAL.seal, PERMIT2])).toBe(CANONICAL.safeGuard)
+    expect(at('ZeroAllowAccount.sol', 'ZeroAllowAccount', ['0x0000000000000000000000000000000000000000', CANONICAL.frameOps, CANONICAL.seal, PERMIT2])).toBe(CANONICAL.accountImpl)
+  })
+})
+
+describe('counterfactual account', () => {
+  const O: Address = '0x4444444444444444444444444444444444444444'
+  test('the clone is 65 bytes, deterministic, and its deploy frame fits the public mempool budgets', () => {
+    const a = accountClone(O)
+    expect(a.address).toBe(accountClone(O).address)
+    expect(a.address).not.toBe(accountClone(O, { salt: `0x${'00'.repeat(31)}01` }).address)
+    expect(a.initCode.endsWith(O.slice(2).toLowerCase())).toBe(true)
+    expect((a.initCode.length - 2) / 2).toBe(75)
+    expect(a.deploy).toMatchObject({ mode: MODE.DEFAULT, flags: 0, target: CREATE2_DEPLOYER })
+    expect(DEPLOY_LIMITS.state).toBeLessThanOrEqual(MAX_VERIFY_STATE_GAS)
+  })
+
+  test('compile puts the deploy frame first and the planner keeps the validation prefix under MAX_VERIFY_GAS', () => {
+    const a = accountClone(O)
+    const { frames } = compile({ sender: a.address, seal: SEAL, account: 'zeroallow', deploy: a.deploy, calls: [{ to: T, data: approve(R, 100n) }, { to: R, data: swap(100n) }] })
+    expect(frames.map((f) => f.label)).toEqual(['deploy account', 'verify', 'grant 0', 'call 1', 'revoke', 'seal.checkFrames'])
+    expect(guard(frames, a.address, SEAL, P2)).toMatchObject({ code: CODE.OK })
+    const lim = fitLimits(frames)
+    expect(lim(frames[0], 0)).toEqual(DEPLOY_LIMITS)
+    expect(lim(frames[0], 0).execution + lim(frames[1], 1).execution + 2800n).toBeLessThanOrEqual(100_000n)
+    expect(guard(specExample({ calls: [{ to: T, data: approve(R, 100n) }, { to: R, data: swap(100n) }], account: 'zeroallow', deploy: a.deploy }), a.address, SEAL, P2).code).toBe(CODE.UNSEALED)
   })
 })
 

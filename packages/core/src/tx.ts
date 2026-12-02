@@ -25,16 +25,24 @@ const CALLDATA_MARGIN = 400_000n
 
 const budgetFor = (frames: FrameSpec[]) => {
   const verifies = BigInt(frames.filter((f) => f.mode === MODE.VERIFY).length)
-  return TX_MAX_GAS_LIMIT - FRAME_TX_INTRINSIC_COST - FRAME_TX_PER_FRAME_COST * BigInt(frames.length) - VERIFY_LIMITS.execution * verifies - CALLDATA_MARGIN
+  const fixed = frames.reduce((a, f) => a + (f.limits?.execution ?? 0n), 0n)
+  return TX_MAX_GAS_LIMIT - FRAME_TX_INTRINSIC_COST - FRAME_TX_PER_FRAME_COST * BigInt(frames.length) - VERIFY_LIMITS.execution * verifies - fixed - CALLDATA_MARGIN
+}
+
+const verifyLimits = (frames: FrameSpec[]): Limits => {
+  const first = frames.findIndex((f) => f.mode === MODE.VERIFY)
+  const before = frames.slice(0, first < 0 ? 0 : first).reduce((a, f) => a + (f.limits?.execution ?? 0n), 0n)
+  return { execution: VERIFY_LIMITS.execution - before, state: 0n }
 }
 
 export const MAX_STATE = 4_000_000n
 
 export function fitLimits(frames: FrameSpec[], state = SENDER_LIMITS.state): (f: FrameSpec, i: number) => Limits {
-  const others = BigInt(frames.filter((f) => f.mode !== MODE.VERIFY).length)
+  const others = BigInt(frames.filter((f) => f.mode !== MODE.VERIFY && !f.limits).length)
   const budget = budgetFor(frames)
   const per = others > 0n && budget / others < SENDER_LIMITS.execution ? budget / others : SENDER_LIMITS.execution
-  return (f) => (f.mode === MODE.VERIFY ? VERIFY_LIMITS : { execution: per, state })
+  const verify = verifyLimits(frames)
+  return (f) => f.limits ?? (f.mode === MODE.VERIFY ? verify : { execution: per, state })
 }
 
 export type BuildParams = {
@@ -99,8 +107,8 @@ export async function planTx(rpc: Rpc, p: Omit<BuildParams, 'nonceSeq' | 'maxFee
     const signed = await signAndEncode(buildTx({ ...p, nonceSeq, ...fee, limits: (_, i) => l[i] }), key)
     return { ...signed, sim: await simulate(rpc, signed.raw) }
   }
-  const tighten = (used: bigint, i: number): Limits =>
-    p.frames[i].mode === MODE.VERIFY ? VERIFY_LIMITS : { execution: (used * 13n) / 10n + 10_000n, state: lim[i].state }
+  const fixed = (i: number) => p.frames[i].mode === MODE.VERIFY || !!p.frames[i].limits
+  const tighten = (used: bigint, i: number): Limits => (fixed(i) ? lim[i] : { execution: (used * 13n) / 10n + 10_000n, state: lim[i].state })
   let cur = await run(lim)
   for (let round = 0; round < 4; round++) {
     const fr = cur.sim.frames
@@ -109,12 +117,12 @@ export async function planTx(rpc: Rpc, p: Omit<BuildParams, 'nonceSeq' | 'maxFee
       const tight = await run(fr.map((f, i) => tighten(f.gasUsed, i)))
       return tight.sim.valid && tight.sim.executionStatus === 'success' ? tight : cur
     }
-    const bad = fr.findIndex((f, i) => !f.succeeded && f.gasUsed > 0n && p.frames[i].mode !== MODE.VERIFY)
+    const bad = fr.findIndex((f, i) => !f.succeeded && f.gasUsed > 0n && !fixed(i))
     if (bad < 0) return cur
     fr.forEach((f, i) => {
       if (f.succeeded && i !== bad) lim[i] = tighten(f.gasUsed, i)
     })
-    const others = lim.reduce((a, l, i) => (i === bad || p.frames[i].mode === MODE.VERIFY ? a : a + l.execution), 0n)
+    const others = lim.reduce((a, l, i) => (i === bad || fixed(i) ? a : a + l.execution), 0n)
     const room = budgetFor(p.frames) - others
     const execution = room > lim[bad].execution ? room : lim[bad].execution
     const state = lim[bad].state * 8n < MAX_STATE ? lim[bad].state * 8n : MAX_STATE

@@ -37,6 +37,7 @@ export type CompileInput = {
   quirks?: Record<string, Quirk>
   current?: Record<string, bigint>
   verifyData?: Hex
+  deploy?: FrameSpec
 }
 
 export type Compiled = { frames: FrameSpec[]; grants: Classified[]; keys: SealKey[]; notes: string[] }
@@ -199,6 +200,11 @@ function bracket(input: CompileInput) {
 const keyId = (k: SealKey) => `${k.kind}:${lc(k.token)}:${lc(k.spender)}:${k.id}`
 
 export function compile(input: CompileInput & { keys?: SealKey[] }): Compiled {
+  const out = compileFrames(input)
+  return input.deploy ? { ...out, frames: [input.deploy, ...out.frames] } : out
+}
+
+function compileFrames(input: CompileInput & { keys?: SealKey[] }): Compiled {
   const { body, grants, keys: derived, notes, sealed } = bracket(input)
   const seen = new Set(derived.map(keyId))
   const extra = (input.keys ?? []).filter((k) => !seen.has(keyId(k)))
@@ -238,11 +244,12 @@ export function compileCalls(input: Omit<CompileInput, 'account'> & { keys?: Sea
   return { calls, grants, keys, notes }
 }
 
-export function specExample(p: { calls: Call[]; account?: AccountKind; sender?: Address }): FrameSpec[] {
+export function specExample(p: { calls: Call[]; account?: AccountKind; sender?: Address; deploy?: FrameSpec }): FrameSpec[] {
+  const pre = p.deploy ? [p.deploy] : []
   if (isDispatchedKind(p.account)) {
     if (!p.sender) throw new Error('dispatched accounts need the sender address')
-    return [verifyFrame(p.account), dispatchFrame(p.sender, p.calls, p.account)]
+    return [...pre, verifyFrame(p.account), dispatchFrame(p.sender, p.calls, p.account)]
   }
   const body = p.calls.map((call, n) => frame({ ...call, label: `call ${n}` }, n < p.calls.length - 1))
-  return [verifyFrame(p.account), ...body]
+  return [...pre, verifyFrame(p.account), ...body]
 }
